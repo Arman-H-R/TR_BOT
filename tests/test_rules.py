@@ -196,3 +196,119 @@ def test_server_offset_needs_a_live_tick(monkeypatch):
     live_trade.mt5 = SimpleNamespace(symbol_info_tick=lambda s: SimpleNamespace(
         time=int(_t.time() + 7200), time_msc=next(seq)))
     assert live_trade.server_utc_offset("XAUUSD", wait=5) == 2.0
+
+
+# --------------------------------------------------------------------------- #
+# one trade per setup, ever (the 2026-11-23 / 11-24 double entries of an old build)
+def _signal(ob_time, side=1, bottom=3625.18, top=3627.53):
+    return SimpleNamespace(time=pd.Timestamp("2026-11-23 13:25", tz="UTC"), direction=side,
+                           side="BUY" if side > 0 else "SELL",
+                           ob=SimpleNamespace(bottom=bottom, top=top),
+                           ob_time=pd.Timestamp(ob_time, tz="UTC"))
+
+
+def test_setup_ledger_blocks_a_setup_after_restart():
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "traded_setups.csv")
+        first = _signal("2026-11-23 07:35", side=-1)
+        led = live_trade.SetupLedger(path)
+        assert not led.seen(first)
+        led.add(first)                                     # signalled -> stopped out
+        again = live_trade.SetupLedger(path)               # bot restarted
+        assert again.seen(first)                           # same setup: blocked
+        # same zone, but its candle time computed differently: still blocked
+        assert again.seen(_signal("2026-11-23 07:40", side=-1))
+        # a different order block (other candle, other zone): allowed
+        assert not again.seen(_signal("2026-11-23 12:20", side=+1, bottom=3612.72, top=3615.20))
+        assert not again.seen(_signal("2026-11-24 08:25", side=+1, bottom=3607.39, top=3616.72))
+        # dry run: memory only, no file
+        dry = live_trade.SetupLedger(None)
+        dry.add(first)
+        assert dry.seen(first)
+
+
+def test_tracker_never_signals_the_same_order_block_twice():
+    """Real broker candles through the live tracker, candle by candle: every
+    order block (time and zone) produces at most one signal."""
+    import pytest
+    path = os.path.join(os.path.dirname(HERE), "data", "XAUUSD_M5.csv")
+    if not os.path.exists(path):
+        pytest.skip("no data/XAUUSD_M5.csv")
+    df = pd.read_csv(path)
+    df["time"] = pd.to_datetime(df.time, utc=True)
+    df = df.set_index("time")[["open", "high", "low", "close"]].iloc[-25000:]
+    cfg = core.Config()
+    bars = core.Bars.from_dataframe(df)
+    need = max(cfg.required_bars(), 200)
+    tr = core.SetupTracker(cfg)
+    tr.prime(bars.window(0, need))
+    times, zones = [], []
+    for i in range(need, len(bars)):
+        s = tr.update(bars.window(i - need + 1, i + 1), require_session=False)
+        if s is not None:
+            times.append(str(s.ob_time))
+            zones.append((s.side, round(s.ob.bottom, 2), round(s.ob.top, 2)))
+    assert len(times) > 20
+    assert len(times) == len(set(times))
+    assert len(zones) == len(set(zones))
+
+
+# --------------------------------------------------------------------------- #
+# v2.5.0: Config.ob_require_fvg (demo candidate, off = v2)
+def _bars(rows):
+    idx = pd.date_range("2026-01-05 14:00", periods=len(rows), freq="5min", tz="UTC")
+    return core.Bars.from_dataframe(pd.DataFrame(rows, columns=["open", "high", "low", "close"], index=idx))
+
+
+# buy leg: 0 bull, 1 bearish OB (high 101), 2-4 bull, break at 4
+BUY = [(99.0, 100.5, 98.8, 100.2), (100.2, 101.0, 99.5, 99.8), (99.8, 102.5, 99.7, 102.3),
+       (102.3, 104.0, 102.0, 103.8), (103.8, 106.0, 103.6, 105.9)]
+
+
+def test_fvg_rule_bull_and_bear():
+    b = _bars(BUY)
+    assert core.has_fvg_after(b, 1, 4, +1)            # low[3] 102.0 > high[1] 101.0
+    assert not core.has_fvg_after(b, 1, 2, +1)        # OB+2 after the break: unknown -> no
+    gap_filled = [list(r) for r in BUY]
+    gap_filled[3][2] = 100.9                          # low[3] below high[1]
+    assert not core.has_fvg_after(_bars(gap_filled), 1, 4, +1)
+    # mirror image for a sell: high[OB+2] < low[OB]
+    sell = [(-o, -lo, -hi, -c) for o, hi, lo, c in BUY]
+    assert core.has_fvg_after(_bars(sell), 1, 4, -1)
+    sell[3] = (sell[3][0], -100.9, sell[3][2], sell[3][3])
+    assert not core.has_fvg_after(_bars(sell), 1, 4, -1)
+
+
+def test_ob_require_fvg_off_is_v2_on_drops_obs_without_gap():
+    bos = core.Bos(+1, 4, 104.0, 4)
+    off, on = core.Config(), replace(core.Config(), ob_require_fvg=True)
+    assert off.ob_require_fvg is False
+    ob = core.find_order_block(_bars(BUY), bos, off)
+    assert ob is not None and ob.index == 1
+    same = core.find_order_block(_bars(BUY), bos, on)
+    assert same is not None and (same.index, same.top, same.bottom) == (ob.index, ob.top, ob.bottom)
+    no_gap = [list(r) for r in BUY]
+    no_gap[3][2] = 100.9
+    assert core.find_order_block(_bars(no_gap), bos, off) is not None
+    assert core.find_order_block(_bars(no_gap), bos, on) is None
+    # candles after the break never change the answer (no look-ahead)
+    later = BUY + [(105.9, 106.0, 90.0, 91.0)] * 3
+    assert core.find_order_block(_bars(later), bos, on).index == 1
+
+
+def test_set_option_and_fvg_launcher_identity():
+    cfg = core.Config().apply_overrides(["ob_require_fvg=true", "rr=3", "min_quality=2",
+                                         "friday_close=off", "session_tz=UTC"])
+    assert cfg.ob_require_fvg is True and cfg.rr == 3.0 and cfg.min_quality == 2
+    assert cfg.friday_close is None and cfg.session_tz == "UTC"
+    import pytest
+    with pytest.raises(SystemExit):
+        core.Config().apply_overrides(["no_such_field=1"])
+    import live_trade_fvg
+    a = live_trade.parse_args(live_trade_fvg.DEFAULTS + ["--risk", "1", "--demo-only"])
+    assert a.magic == 777003 and a.risk == 1.0 and a.demo_only
+    assert a.set == ["ob_require_fvg=true"]
+    v2 = live_trade.parse_args([])
+    assert v2.set is None and v2.magic == 777001
+    for f in ("journal", "setups", "state", "log"):          # nothing shared with v2
+        assert getattr(a, f) != getattr(v2, f)

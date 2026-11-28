@@ -20,3 +20,5 @@ csv/
 research/cache/
 research/v3/cache/
 !research/v3/reports/
+data/dukascopy_raw/
+data/ticks_cache/

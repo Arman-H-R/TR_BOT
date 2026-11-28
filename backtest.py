@@ -40,7 +40,6 @@ import math
 import os
 import sys
 from dataclasses import dataclass, replace
-from datetime import time as dtime
 from typing import Optional
 
 import numpy as np
@@ -437,24 +436,7 @@ def build_cfg(args) -> core.Config:
         cfg.risk_percent = args.risk
     if args.rr is not None:
         cfg.rr = args.rr
-    for item in (args.set or []):
-        key, value = item.split("=", 1)
-        if not hasattr(cfg, key):
-            raise SystemExit(f"unknown config field {key!r}")
-        current = getattr(cfg, key)
-        if key == "friday_close" or isinstance(current, dtime):
-            v = value.strip().lower()
-            setattr(cfg, key, None if v in ("none", "off", "") else
-                    dtime(*(int(x) for x in v.split(":"))))
-        elif isinstance(current, bool):
-            setattr(cfg, key, value.strip().lower() in ("1", "true", "yes"))
-        elif isinstance(current, int) and not isinstance(current, bool):
-            setattr(cfg, key, int(value))
-        elif isinstance(current, float):
-            setattr(cfg, key, float(value))
-        else:
-            setattr(cfg, key, value)
-    return cfg
+    return cfg.apply_overrides(args.set or [])
 
 
 VARIANTS = [

@@ -6,6 +6,37 @@ number is a git tag (`v1.0.0`, ...), and a short note goes here.
 `MAJOR.MINOR.PATCH` - PATCH = a fix, MINOR = a new option or feature,
 MAJOR = a change that alters how the bot trades by default.
 
+## v2.5.0 - 2026-11-28
+
+- **New option - `ob_require_fvg`** (`smc_core.Config`, default **off** = v2
+  unchanged: 241 trades / +74.01 R, checked). When on, an order block counts
+  only if its candle is candle 1 of a fair value gap formed by the break (buy
+  `low[OB+2] > high[OB]`, sell `high[OB+2] < low[OB]`). From the image audit
+  (`research/strategy_audit/STRATEGY_AUDIT_REPORT.md`): 17 months, 80 trades,
+  +65.1 R, PF 2.50, max DD 7.3 % (v2: 241 / +74.0 R / PF 1.48 / 18.6 %). Better
+  per trade in every period, not statistically established.
+  `research/strategy_audit/check_fvg_parity.py` reproduces the audit trade by
+  trade and checks `backtest.run` against the research engine.
+- **New - `live_trade_fvg.py`**: demo forward test of v2 + FVG. Own magic
+  777003, journal `reports/forward_trades_fvg.csv`, setups ledger, state file
+  and log `reports/forward_fvg.log`.
+- **New option - `live_trade.py --set field=value`** (as in `backtest.py`; the
+  parser moved to `Config.apply_overrides`). The start-up log shows magic,
+  journal and config changes.
+- **New - `live_trade_m1.py` (strategy A)**: v2 on M5, entry at the first
+  1-minute close back outside the OB (magic 777002). Break-even at **TP1 =
+  1.5R, stop to the exact entry price** (`be_trigger_r=1.5`, `be_cost_pips=0`).
+  Last 12 months, NY: 203 trades, +75.3 R, +103.5 %, PF 1.65, max DD 15.7 %
+  (2R: +68.2 R). Not confirmed on v2 over 17 months, where 2R stays best
+  (`research/entry_inside/A_BREAKEVEN.md`). `live_trade.py` keeps 2R.
+- **New - `live_trade_fvg_m1.py`**: v2 + FVG + 1-minute entry demo (magic
+  777004, break-even 2R).
+- **Research**: image audit, sessions x entry timing, top-3 strategies
+  (`research/TOP3_STRATEGIES.md`, `research/strategy_audit/`).
+- **Fix - one trade per setup across restarts** (`SetupLedger`,
+  `--setups reports/traded_setups.csv`): a setup that signalled is never
+  traded again, even after the bot restarts.
+
 ## v2.4.0 - 2026-11-24
 
 - **New - research v3** (`research/v3/`, report `research/v3/RESULTS_V3.md`,

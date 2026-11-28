@@ -85,6 +85,12 @@ class Config:
                                   # where the candle actually stopped going
     ob_require_small_body: bool = False   # "little candle" as a hard rule
     ob_max_body_ratio: float = 1.0        # body(OB) <= ratio * mean impulse body
+    # v2.5 demo candidate (research/strategy_audit): the OB must be the first
+    # candle of a fair value gap - buy: low[OB+2] > high[OB], sell:
+    # high[OB+2] < low[OB] - with OB+2 at or before the break candle. 17 months
+    # v2: 80 trades / +65.1 R / PF 2.50 / DD 7.3 % against 241 / +74.0 R / PF
+    # 1.48 / DD 18.6 % without it. Not statistically established; OFF = v2.
+    ob_require_fvg: bool = False
     ob_valid_bars: int = 80       # setup expires this many bars after the BOS.
                                   # Measured over 17 months: 40 -> 3.3 trades a
                                   # week at +0.067 R, 80 -> 4.2 a week at +0.081 R
@@ -281,6 +287,29 @@ class Config:
         """How much history find_signal() needs in order to see one setup."""
         return (self.bos_max_age + self.ob_search_bars + self.lq_lookback_bars
                 + 4 * self.swing_lookback + 20)
+
+    def apply_overrides(self, items: Sequence[str]) -> "Config":
+        """Set fields from "field=value" strings (the --set option of
+        backtest.py and live_trade.py), converted to the field's type."""
+        for item in items or []:
+            key, value = item.split("=", 1)
+            key = key.strip()
+            if not hasattr(self, key):
+                raise SystemExit(f"unknown config field {key!r}")
+            current = getattr(self, key)
+            if key == "friday_close" or isinstance(current, time):
+                v = value.strip().lower()
+                setattr(self, key, None if v in ("none", "off", "") else
+                        time(*(int(x) for x in v.split(":"))))
+            elif isinstance(current, bool):
+                setattr(self, key, value.strip().lower() in ("1", "true", "yes"))
+            elif isinstance(current, int):
+                setattr(self, key, int(value))
+            elif isinstance(current, float):
+                setattr(self, key, float(value))
+            else:
+                setattr(self, key, value)
+        return self
 
 
 # --------------------------------------------------------------------------- #
@@ -571,6 +600,18 @@ class OrderBlock:
         return max(self.far_edge, self.wick_top or self.far_edge)
 
 
+def has_fvg_after(bars: Bars, ob_index: int, break_index: int, direction: int) -> bool:
+    """The OB candle is candle 1 of a fair value gap that formed by the break:
+    buy low[ob+2] > high[ob], sell high[ob+2] < low[ob]. Uses no candle after
+    the break, so it is known when the break is."""
+    k = ob_index + 2
+    if k > break_index:
+        return False
+    if direction > 0:
+        return bool(bars.low[k] > bars.high[ob_index])
+    return bool(bars.high[k] < bars.low[ob_index])
+
+
 def find_order_block(bars: Bars, bos: Bos, cfg: Config) -> Optional[OrderBlock]:
     """The candle that created the BOS: last opposite-coloured candle of the leg."""
     d, b = bos.direction, bos.break_index
@@ -620,6 +661,9 @@ def find_order_block(bars: Bars, bos: Bos, cfg: Config) -> Optional[OrderBlock]:
         mean_body = float(np.mean(bodies)) if bodies else 0.0
         if mean_body > 0 and bars.body(idx) > cfg.ob_max_body_ratio * mean_body:
             return None
+
+    if cfg.ob_require_fvg and not has_fvg_after(bars, idx, b, d):
+        return None
 
     wick_top, wick_bottom = float(bars.high[idx]), float(bars.low[idx])
     if cfg.ob_use_body:

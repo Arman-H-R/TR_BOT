@@ -175,6 +175,58 @@ def htf_trend(symbol: str, cfg: core.Config, index, utc_offset: float):
     return core.trend_from_htf(t, rates["close"], index, cfg)
 
 
+class SetupLedger:
+    """Every setup that produced a signal, written the moment it signals.
+
+    One entry per setup, ever: a setup that has signalled - filled, stopped out,
+    break-even or not filled at all - is never traded again, also after a
+    restart and also when its position closed while the bot was offline (the
+    journal only writes a row at close, so it cannot guarantee that).
+
+    A setup is identified twice, and either match blocks it:
+      * the order-block candle time (what the tracker and the backtest use)
+      * side + order-block price range, so the same zone is still recognised if
+        its candle time were ever computed differently (an older build re-entered
+        the same OB right after a stop-out that way, 2026-11-23 / 11-24).
+    """
+
+    COLUMNS = ("signal_time", "side", "ob_time", "ob_bottom", "ob_top")
+
+    def __init__(self, path: Optional[str]):
+        self.path = path
+        self.times: set = set()
+        self.zones: set = set()
+        if not path or not os.path.exists(path):
+            return
+        with open(path, newline="", encoding="utf-8") as fh:
+            for r in csv.DictReader(fh):
+                self.times.add(r["ob_time"])
+                self.zones.add(self._zone(r["side"], float(r["ob_bottom"]), float(r["ob_top"])))
+
+    @staticmethod
+    def _zone(side: str, bottom: float, top: float) -> str:
+        return f"{side}|{bottom:.2f}|{top:.2f}"
+
+    def seen(self, signal: core.Signal) -> bool:
+        return (str(signal.ob_time) in self.times
+                or self._zone(signal.side, signal.ob.bottom, signal.ob.top) in self.zones)
+
+    def add(self, signal: core.Signal) -> None:
+        self.times.add(str(signal.ob_time))
+        self.zones.add(self._zone(signal.side, signal.ob.bottom, signal.ob.top))
+        if not self.path:
+            return
+        folder = os.path.dirname(os.path.abspath(self.path))
+        os.makedirs(folder, exist_ok=True)
+        new = not os.path.exists(self.path)
+        with open(self.path, "a", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            if new:
+                w.writerow(self.COLUMNS)
+            w.writerow((signal.time, signal.side, signal.ob_time,
+                        round(float(signal.ob.bottom), 2), round(float(signal.ob.top), 2)))
+
+
 class PositionState:
     """What the bot knew when it opened a position, kept across restarts.
 
@@ -538,6 +590,8 @@ def run(cfg: core.Config, args) -> None:
              cfg.session_start, cfg.session_end, cfg.session_tz,
              cfg.risk_percent, cfg.max_trades_per_day,
              "DRY RUN (no orders)" if args.dry_run else "LIVE ORDERS")
+    LOG.info("magic %d | journal %s | setups %s | config changes: %s", args.magic,
+             args.journal, args.setups, ", ".join(args.set) if args.set else "none (v2)")
 
     start, end = core.session_window(datetime.now(timezone.utc), cfg)
     if start is not None:
@@ -555,6 +609,7 @@ def run(cfg: core.Config, args) -> None:
     journal = Journal(None if args.dry_run else args.journal)
     state = PositionState(None if args.dry_run else args.state)
     traded_obs = journal.traded_obs()      # never take the same OB twice
+    ledger = SetupLedger(None if args.dry_run else args.setups)   # ... nor the same setup
     if journal.path:
         n, total = journal.totals()
         LOG.info("journal %s (%d trades so far, %+.2f R)", journal.path, n, total)
@@ -644,11 +699,13 @@ def run(cfg: core.Config, args) -> None:
                                      "cap for it is %d - skipping", taken, signal.quality,
                                      core.max_quality(cfg), cap)
                             signal = None
-                    if signal is not None and str(signal.ob_time) in traded_obs:
-                        LOG.info("setup on an order block already traded (%s), "
-                                 "skipping", signal.ob_time)
+                    if signal is not None and (str(signal.ob_time) in traded_obs
+                                               or ledger.seen(signal)):
+                        LOG.info("setup already traded (OB %s, %s %.2f-%.2f), skipping",
+                                 signal.ob_time, signal.side, signal.ob.bottom, signal.ob.top)
                     elif signal is not None:
                         LOG.info("SIGNAL %s", signal.describe(cfg))
+                        ledger.add(signal)          # spent now, whatever happens next
                         if take_signal(signal, cfg, args, info, journal, state):
                             traded_obs.add(str(signal.ob_time))
 
@@ -731,6 +788,8 @@ def parse_args(argv=None):
                         "(use this for the forward test)")
     p.add_argument("--journal", default="reports/forward_trades.csv",
                    help="CSV of closed trades, for comparing against the backtest")
+    p.add_argument("--setups", default="reports/traded_setups.csv",
+                   help="every setup that signalled - never traded twice, across restarts")
     p.add_argument("--state", default="reports/live_positions.json",
                    help="risk of each open position, kept across restarts")
     p.add_argument("--close-at-session-end", action="store_true")
@@ -745,6 +804,8 @@ def parse_args(argv=None):
     p.add_argument("--server", default=None)
     p.add_argument("--terminal", default=None, help="path to terminal64.exe")
     p.add_argument("--log", default="live_trade.log")
+    p.add_argument("--set", action="append", metavar="field=value",
+                   help="change a Config field, e.g. --set ob_require_fvg=true (repeatable)")
     return p.parse_args(argv)
 
 
@@ -766,6 +827,7 @@ def main(argv=None) -> int:
                       close_at_session_end=args.close_at_session_end)
     if args.max_trades is not None:
         cfg.max_trades_per_day = args.max_trades
+    cfg.apply_overrides(args.set or [])
 
     connect(*account_settings(args))
 
