@@ -6,6 +6,19 @@ number is a git tag (`v1.0.0`, ...), and a short note goes here.
 `MAJOR.MINOR.PATCH` - PATCH = a fix, MINOR = a new option or feature,
 MAJOR = a change that alters how the bot trades by default.
 
+## v2.5.1 - 2026-11-29
+
+- **Research - the 3 strategies and the final setup on Dukascopy 2024-2025**
+  (`research/dukascopy/top3_years.py`, report
+  `research/dukascopy/TOP3_2024_2025.md`). No trading rule changed.
+  - **Final setup** (A + break-even 1.5R to entry):
+    - 2024 Jan-Aug: -26.6 R;
+    - 2025: -18.0 R, max DD 34.5 %.
+  - **B (FVG + 1-minute entry)** holds up best: 2025 +30.6 R, DD 9.1 %.
+  - The profits come from mid-2025 on, the period the rules were built on.
+  - **Checks:** the 1-minute-candle method equals real ticks (60 trades, +20.0
+    R); Dukascopy matches the broker data (Jul-Dec 2025, v2 +22.5 R vs +23.4 R).
+
 ## v2.5.0 - 2026-11-28
 
 - **New option - `ob_require_fvg`** (`smc_core.Config`, default **off** = v2
