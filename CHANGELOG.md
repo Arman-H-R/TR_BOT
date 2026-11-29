@@ -6,6 +6,23 @@ number is a git tag (`v1.0.0`, ...), and a short note goes here.
 `MAJOR.MINOR.PATCH` - PATCH = a fix, MINOR = a new option or feature,
 MAJOR = a change that alters how the bot trades by default.
 
+## v3.0.0 - 2026-11-29
+
+- **The project is now one folder: `final robot/` = strategy F**, the final setup:
+  v2 analysis on M5, entry at the first 1-minute close back outside the order
+  block, break-even at 1.5R to the exact entry (`live_trade_m1.py`, magic 777002).
+  - Contents: bot (`live_trade_m1.py`, `live_trade.py`, `smc_core.py`), its own
+    backtest `backtest_final.py` with the minimal research engine, rule tests,
+    and a Persian handbook `docs/FINAL_ROBOT_fa.pdf` (+ `docs/make_pdf_fa.py`).
+  - Checked inside the folder: last 12 months 203 trades / +75.3 R / +103.5 % /
+    max DD 15.7 %; Dukascopy 2024 -40.5 R, 2025 -20.1 R (same as before); 12
+    tests pass.
+- **Removed** (MAJOR: the v2 M5 bot and the FVG bots are gone): `live_trade_fvg.py`,
+  `live_trade_fvg_m1.py`, the top-level v2 files, `research/`, `graphipy/`,
+  `tests/` at the top level. They remain in git history up to v2.5.1.
+- `.gitignore`: data, tick cache, logs, journals and reports are ignored in any
+  folder.
+
 ## v2.5.1 - 2026-11-29
 
 - **Research - the 3 strategies and the final setup on Dukascopy 2024-2025**

@@ -1,24 +1,19 @@
-# generated
-reports/
-data/*.csv
-data/*.parquet
+# generated - data, tick cache, logs, journals and backtest output (any folder)
+**/data/*.csv
+**/data/*.parquet
+**/data/ticks_cache/
+**/data/dukascopy_raw/
+**/reports/
 *.log
+trades.csv
+
+# docs build files
+**/docs/*.html
+**/docs/_*.png
 
 # python
 __pycache__/
 *.py[cod]
+.pytest_cache/
 .venv/
 venv/
-
-# graphipy PandasGraph writes here
-csv/
-
-# backtest output written to the project root
-/trades.csv
-
-# research candidate cache
-research/cache/
-research/v3/cache/
-!research/v3/reports/
-data/dukascopy_raw/
-data/ticks_cache/
