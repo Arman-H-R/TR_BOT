@@ -19,7 +19,7 @@ import os
 import sys
 import tempfile
 from dataclasses import replace
-from datetime import time
+from datetime import datetime, time, timezone
 from types import SimpleNamespace
 
 import numpy as np
@@ -314,3 +314,75 @@ def test_set_option_and_final_robot_identity():
     assert v2.magic == 777001
     for k in ("journal", "setups", "state", "log"):          # nothing shared with v2
         assert getattr(a, k) != getattr(v2, k)
+
+
+# --------------------------------------------------------------------------- #
+def test_monthly_loss_stop_live(monkeypatch):
+    """live_trade_m1: the month's closed P&L of OUR magic vs the month-start
+    balance (balance now minus every deal this month, deposits and other bots
+    included); deals before the 1st (server clock -> UTC) do not count."""
+    import live_trade_m1 as LM
+    srv = 2.0                                                  # server clock = UTC+2
+
+    def deal(utc, magic, profit, comm=0.0):
+        t = int((pd.Timestamp(utc, tz="UTC") + pd.Timedelta(hours=srv)).timestamp())
+        return SimpleNamespace(time=t, magic=magic, profit=profit, commission=comm, swap=0.0, fee=0.0)
+
+    deals = [deal("2026-10-31 23:30", 777002, -500.0),          # last month: ignored
+             deal("2026-11-02 10:00", 0, 1000.0),               # deposit this month
+             deal("2026-11-03 15:00", 777002, -300.0, -5.0),
+             deal("2026-11-04 15:00", 777001, 200.0),           # the other bot
+             deal("2026-11-05 15:00", 777002, -400.0, -5.0)]
+    balance = 10000.0 + 1000 - 305 + 200 - 405                  # month started at 10,000
+    monkeypatch.setattr(LM.mt5, "history_deals_get", lambda a, b: deals, raising=False)
+    monkeypatch.setattr(LM.mt5, "account_info", lambda: SimpleNamespace(balance=balance), raising=False)
+    now = datetime(2026, 11, 6, 12, tzinfo=timezone.utc)
+    pnl, bal0 = LM.month_result(777002, srv, now)
+    assert round(pnl, 2) == -710.0 and round(bal0, 2) == 10000.0
+    assert LM.month_stopped(777002, srv, now, 7.0) is True      # -7.1 % <= -7 %
+    assert LM.month_stopped(777002, srv, now, 8.0) is False
+    assert LM.month_stopped(777002, srv, now, 0) is False       # 0 = off
+    # --month-stop is taken out before live_trade's own parser sees it
+    seen = {}
+    monkeypatch.setattr(LM.LT, "main", lambda argv: seen.setdefault("argv", argv) and 0)
+    LM.main(["--month-stop", "5", "--risk", "1"])
+    assert LM.MONTH_STOP_PCT == 5.0 and "--month-stop" not in seen["argv"]
+    LM.MONTH_STOP_PCT = 7.0
+
+
+def test_monthly_loss_stop_backtest():
+    """m1_confirm.simulate: after the month's compounded result reaches -7 %,
+    later signals that month are skipped; the next month trades again."""
+    from research.entry_inside import m1_confirm as M1
+    from research.entry_inside import tick_lab as T
+    n = 40 * 24 * 12
+    idx = pd.date_range("2026-01-01", periods=n, freq="5min", tz="UTC")
+    class Mkt(SimpleNamespace):
+        def __len__(self):
+            return n
+    m = Mkt(time=idx, c=np.full(n, 2000.0), h=np.full(n, 2000.5), l=np.full(n, 1999.5),
+                        o=np.full(n, 2000.0), spread=np.zeros(n), ny_wd=np.zeros(n, int), ny_min=np.zeros(n, int),
+                        ny_day=np.arange(n) // 288)
+    p = SimpleNamespace(friday_close=None, max_per_day=9, extra_q=0, good_q=9, sl_buffer_pips=0,
+                        pip=0.1, slip=0.0, min_sl_pips=1, max_sl_pips=999, rr=2.0, stops_level=0,
+                        be_r=99, be_cost_pips=0, commission=0.0, contract=100)
+    # every trade: buy at 2000, stop 1999, the next candle's low 1998 hits the stop = -1R
+    days = [0, 1, 2, 3, 4, 5, 6, 7, 8, 35]                       # 9 in January, 1 in February
+    rows, trig = [], {}
+    for k, dd in enumerate(days):
+        i = dd * 288 + 150
+        m.l[i + 1] = 1998.0
+        rows.append(dict(d=1, i=i, cix=k, ob_time=k, stop_edge=1999.0, ob_top=2000.0, ob_bottom=1999.0))
+        trig[k] = (int(idx[i].value) + 60 * 10**9, 2000.0)
+    sig = pd.DataFrame(rows)
+    old = T.ticks_between
+    T.ticks_between = lambda a, b: (np.array([], np.int64), np.array([]), np.array([]))
+    try:
+        free = M1.simulate(sig, np.zeros(len(sig)), trig, m, p)
+        stop = M1.simulate(sig, np.zeros(len(sig)), trig, m, p, month_stop_pct=7.0, risk_pct=1.0)
+    finally:
+        T.ticks_between = old
+    assert len(free) == 10 and (free.r < -0.99).all()
+    jan = stop[stop.entry_time < pd.Timestamp("2026-02-01", tz="UTC")]
+    assert len(jan) == 8                     # 0.99^7 = -6.8 % -> 8th trade allowed; 0.99^8 = -7.7 % -> stop
+    assert len(stop) == 9                    # February trades again

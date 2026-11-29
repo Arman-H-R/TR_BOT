@@ -67,17 +67,26 @@ def m1_trigger(row, m, armed_closed, single=False):
     return None, "no M1 close back outside the OB"
 
 
-def simulate(sig, q, trig, m, p):
+def simulate(sig, q, trig, m, p, month_stop_pct=None, risk_pct=1.0):
     """Trades for selected signals `sig` (column cix = key into `trig`), entering
-    at the M1 trigger (entry_ns, price) and exiting on ticks, then M5 candles."""
+    at the M1 trigger (entry_ns, price) and exiting on ticks, then M5 candles.
+
+    month_stop_pct (e.g. 7.0): monthly loss stop. Once the closed trades of a
+    calendar month (UTC, by entry time) have lost that % of the balance at the
+    start of the month (risk_pct % risk per trade, compounded), no new trade is
+    opened until the next month. None = off (the original behaviour)."""
     tns = m.time.asi8
     n = len(m)
     trades, busy_ns, used, day_count = [], -1, set(), {}
+    month_eq = {}                                   # "YYYY-MM" -> equity / month-start equity
     for k_, r in enumerate(sig.itertuples(index=False)):
         d, i = int(r.d), int(r.i)
         ent_ns, px = trig[r.cix]
         if r.ob_time in used or ent_ns < busy_ns:
             continue
+        month = pd.Timestamp(ent_ns, tz="UTC").strftime("%Y-%m")
+        if month_stop_pct is not None and month_eq.get(month, 1.0) <= 1 - month_stop_pct / 100:
+            continue                                # monthly loss stop hit: wait for next month
         if p.friday_close and m.ny_wd[i] == 4 and m.ny_min[i] >= p.friday_close:
             continue
         day = m.ny_day[i]
@@ -133,6 +142,7 @@ def simulate(sig, q, trig, m, p):
                            r=r_mult, outcome=why_x, risk_pips=risk / p.pip, edge_dist=(fill - edge) * d,
                            in_zone=bool((fill - edge) * d <= 0), m5_close_confirms=bool(
                                (m.c[i] > edge) if d > 0 else (m.c[i] < edge))))
+        month_eq[month] = month_eq.get(month, 1.0) * (1 + risk_pct / 100 * r_mult)
         busy_ns = exit_ns
     return pd.DataFrame(trades)
 

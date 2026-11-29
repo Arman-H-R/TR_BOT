@@ -6,6 +6,25 @@ number is a git tag (`v1.0.0`, ...), and a short note goes here.
 `MAJOR.MINOR.PATCH` - PATCH = a fix, MINOR = a new option or feature,
 MAJOR = a change that alters how the bot trades by default.
 
+## v3.1.0 - 2026-11-29
+
+- **Monthly loss stop -7 %** (on by default): once the bot's closed trades in a
+  calendar month (UTC) have lost 7 % of the balance at the start of the month,
+  no new trade is opened until the 1st of the next month; an open position is
+  still managed to its stop / target.
+  - Live (`live_trade_m1.py`): the month's result is read from the MT5 deal
+    history (this bot's magic only; the month-start balance = balance now minus
+    every deal this month), so a restart does not reset it. `--month-stop 5`
+    changes the limit, `--month-stop 0` turns it off.
+  - Backtest (`backtest_final.py`): on by default, `--no-month-stop` gives the
+    old numbers. The engine option (`m1_confirm.simulate(month_stop_pct=...)`)
+    is off unless asked for.
+  - Last 12 months: 196 trades / +70.4 R / +94.2 % / max DD 15.4 % (without:
+    203 / +75.3 R / +103.5 % / 15.7 %). Dukascopy 2024 -36.9 R (was -40.5),
+    2025 -14.8 R (was -20.1).
+- 2 new tests (live month result and backtest stop); 14 tests pass.
+- The Persian PDF still shows the numbers without the stop.
+
 ## v3.0.0 - 2026-11-29
 
 - **The project is now one folder: `final robot/` = strategy F**, the final setup:

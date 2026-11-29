@@ -18,6 +18,10 @@ Separate identity so it never touches other bots' positions:
   magic 777002, reports/forward_trades_m1.csv, reports/live_positions_m1.json,
   reports/traded_setups_m1.csv, log reports/forward_m1.log
 
+Monthly loss stop: when this bot's closed trades in the current month have lost
+7 % of the balance at the start of the month, it opens no new trade until the
+1st of the next month (UTC). --month-stop 5 changes the limit, 0 turns it off.
+
     python live_trade_m1.py --demo-only --risk 1
 """
 from __future__ import annotations
@@ -42,6 +46,44 @@ DEFAULTS = ["--magic", "777002", "--journal", "reports/forward_trades_m1.csv",
             # (last 12 months: +75.3 R / +103.5 % / DD 15.7 % vs +68.2 R at 2R)
             "--set", "be_trigger_r=1.5", "--set", "be_cost_pips=0"]
 M5 = pd.Timedelta(minutes=5)
+# Monthly loss stop: once this bot's closed trades in the current calendar month
+# (UTC) have lost this % of the account balance at the start of the month, no
+# new trade is opened until the next month (an open position is still managed
+# normally). --month-stop 0 turns it off. Same rule as backtest_final.py.
+MONTH_STOP_PCT = 7.0
+
+
+def month_result(magic: int, offset: float, now_utc: datetime):
+    """(this bot's closed P&L this month, account balance at the month start),
+    in account currency, from the MT5 deal history (survives a restart)."""
+    start = pd.Timestamp(now_utc).tz_convert("UTC").normalize().replace(day=1)
+    deals = mt5.history_deals_get((start - pd.Timedelta(days=3)).to_pydatetime(),
+                                  (pd.Timestamp(now_utc) + pd.Timedelta(days=1)).to_pydatetime())
+    acc = mt5.account_info()
+    if acc is None:
+        raise RuntimeError("no account info")
+    ours = every = 0.0
+    for d in deals or ():
+        # deal times are on the server clock; offset converts them to UTC
+        if pd.Timestamp(d.time, unit="s", tz="UTC") - pd.Timedelta(hours=offset) < start:
+            continue
+        amount = d.profit + d.commission + d.swap + getattr(d, "fee", 0.0)
+        every += amount                       # all deals, deposits included
+        if d.magic == magic:
+            ours += amount
+    return ours, acc.balance - every
+
+
+def month_stopped(magic: int, offset: float, now_utc: datetime, limit_pct: float) -> bool:
+    if not limit_pct:
+        return False
+    pnl, start_balance = month_result(magic, offset, now_utc)
+    if start_balance > 0 and pnl <= -limit_pct / 100 * start_balance:
+        LOG.info("MONTHLY LOSS STOP: %.2f this month = %.2f%% of the month-start balance %.2f "
+                 "(limit -%g%%) - no new trades until next month",
+                 pnl, 100 * pnl / start_balance, start_balance, limit_pct)
+        return True
+    return False
 
 
 def provisional_signal(tracker: core.SetupTracker, closed: core.Bars, need: int,
@@ -107,6 +149,13 @@ def run_m1(cfg: core.Config, args) -> None:
              cfg.max_trades_per_day, "DRY RUN (no orders)" if args.dry_run else "LIVE ORDERS")
     LOG.info("journal %s | setups %s | config changes: %s", args.journal, args.setups,
              ", ".join(args.set) if getattr(args, "set", None) else "none (v2)")
+    if MONTH_STOP_PCT:
+        pnl, bal0 = month_result(args.magic, offset, datetime.now(timezone.utc))
+        LOG.info("monthly loss stop -%g%% | this month so far %.2f (%.2f%% of %.2f)%s",
+                 MONTH_STOP_PCT, pnl, 100 * pnl / bal0 if bal0 > 0 else 0.0, bal0,
+                 " -> STOPPED until next month" if bal0 > 0 and pnl <= -MONTH_STOP_PCT / 100 * bal0 else "")
+    else:
+        LOG.info("monthly loss stop OFF")
 
     need = max(cfg.required_bars(), 200)
     tracker = core.SetupTracker(cfg)
@@ -119,6 +168,9 @@ def run_m1(cfg: core.Config, args) -> None:
     history = None
 
     def try_signal(signal, how):
+        if month_stopped(args.magic, offset, datetime.now(timezone.utc), MONTH_STOP_PCT):
+            LOG.info("skipping %s (monthly loss stop)", how)
+            return
         taken = LT.trades_today(cfg.symbol, args.magic, cfg)
         cap = cfg.max_trades_per_day + (cfg.extra_trades_if_quality
                                         if signal.quality >= cfg.good_quality else 0)
@@ -209,8 +261,13 @@ def run_m1(cfg: core.Config, args) -> None:
 
 
 def main(argv=None) -> int:
+    global MONTH_STOP_PCT
     argv = list(sys.argv[1:] if argv is None else argv)
-    LT.run = run_m1                     # main() below is live_trade.main with this loop
+    if "--month-stop" in argv:                   # not a live_trade.py option: take it out
+        k = argv.index("--month-stop")
+        MONTH_STOP_PCT = float(argv[k + 1])
+        del argv[k:k + 2]
+    LT.run = run_m1                    # main() below is live_trade.main with this loop
     return LT.main(DEFAULTS + argv)
 
 
